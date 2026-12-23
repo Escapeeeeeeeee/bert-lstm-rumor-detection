@@ -1,10 +1,12 @@
-# 中文谣言识别实验
+# 中文社交文本谣言识别
 
 [![Offline model tests](https://github.com/Escapeeeeeeeee/bert-lstm-rumor-detection/actions/workflows/tests.yml/badge.svg)](https://github.com/Escapeeeeeeeee/bert-lstm-rumor-detection/actions/workflows/tests.yml)
 
-**BERT · BiLSTM · Attention**　[模型实现](rumor/model.py) · [训练与评估](rumor/training.py) · [离线测试](tests)
+[数据清洗](rumor/data.py) · [模型实现](rumor/model.py) · [训练与评估](rumor/training.py) · [离线测试](tests)
 
-一个机器学习课程团队项目的整理版。给定一段中文社交媒体文本，模型输出它属于「谣言」标注类的分数。实验关注短文本中的有效词元如何参与序列建模，以及重复文本和错误标签如何影响评估。
+一个面向中文社交文本的二分类实验，源自机器学习课程团队项目。给定一条帖子，模型输出它属于「谣言」标注类的分数。仓库提供数据清洗、训练选模、独立测试和离线推理的完整流程。
+
+## 模型架构
 
 ```mermaid
 flowchart LR
@@ -15,26 +17,32 @@ flowchart LR
     E --> F[谣言类分数]
 ```
 
-模型只读取文本，不检索外部证据。分数反映模型对训练标签的拟合，不能用来判定事实真伪或直接作出内容处置决定。
+中文 BERT 提供上下文表示，训练只更新双向 LSTM、注意力层和分类层。每个有效位置产生一个 512 维向量。注意力层为这些向量打分，加权求和得到整条帖子的表示。
+
+对短文本，补齐长度可能超过正文长度。模型在两处排除填充位置的影响。先按有效长度打包序列，让双向 LSTM 只处理实际输入，再在注意力归一化前屏蔽填充位置。[回归测试](tests/test_model.py)将同一句话按两种长度输入，检查模型输出在数值容差内是否一致。
+
+模型只读取文本，不检索外部证据。分数反映模型对训练标签的拟合，判断消息真伪仍需独立查证。
 
 ## 快速验证
 
-使用 Python 3.11，在仓库根目录运行。下列命令安装 CPU 版依赖，适合在普通电脑上验证完整流程。
+使用 Python 3.11，在仓库根目录创建虚拟环境。在 Windows PowerShell 中运行以下命令。
 
-```bash
+```powershell
 python -m venv .venv
-# Windows PowerShell
 .\.venv\Scripts\Activate.ps1
-# macOS / Linux 使用 source .venv/bin/activate
+```
 
+在 macOS 或 Linux 上，创建虚拟环境后用 `source .venv/bin/activate` 激活。接着安装 CPU 版依赖并运行测试。
+
+```sh
 python -m pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -r requirements.txt
 python -m unittest discover -s tests -v
 ```
 
-依赖安装后，测试可断网运行。[端到端测试](tests/test_model.py)在临时目录创建微型随机 BERT、词表和虚构文本，执行一轮 CPU 训练，检查模型导出、重载和预测。它还验证补齐长度不改变新模型的输出，以及 ROC-AUC 使用连续分数。合成样本仅验证程序行为。
+安装依赖后，8 项测试可断网运行，无需下载预训练权重。[数据测试](tests/test_data.py)检查显式标签、去重、冲突处理和分层划分。[端到端测试](tests/test_model.py)在临时目录创建微型随机 BERT、词表和虚构文本，执行一轮 CPU 训练，检查模型导出、重载和预测。
 
-如需 GPU 训练，先按 [PyTorch 安装说明](https://pytorch.org/get-started/previous-versions/)选择与本机匹配的 2.8.0 CUDA 版本，再安装其余依赖。训练默认检测 CUDA，CPU 路径使用单精度。
+如需 GPU 训练，先按 [PyTorch 安装说明](https://pytorch.org/get-started/previous-versions/) 选择与本机匹配的 2.8.0 CUDA 版本，再安装其余依赖。训练默认检测 CUDA，CPU 路径使用单精度。
 
 ## 数据准备
 
@@ -69,9 +77,9 @@ python -m rumor predict --model runs/baseline --text "星球书店将在周六�
 
 首次训练会获取 [google-bert/bert-base-chinese](https://huggingface.co/google-bert/bert-base-chinese) 的配置、词表与权重。离线训练可传入 `--encoder models/bert-base-chinese`，目录需含模型配置、词表和 safetensors 权重。显存不足可减小 `--batch-size`，或指定 `--device cpu`。
 
-- **序列建模**　输入最多 120 个词元，包含特殊标记。冻结 BERT 并关闭其随机失活，按有效长度打包输入双向 LSTM，在注意力归一化前屏蔽补齐位置。
-- **训练与选模**　使用 Adam、初始学习率 `0.001` 和 `BCEWithLogitsLoss`。验证损失停滞时降低学习率，保留验证损失最低的一轮。
-- **评估**　训练前再次清理、去重，随后按类别分层，约按 8∶1∶1 划分训练、验证、测试集。选定模型后仅评估一次测试集。正类分数大于 0.5 时预测为谣言。
+训练前再次清洗和去重，按类别分层，将样本以约 8∶1∶1 的比例分到训练、验证和测试集。每段输入最多包含 120 个词元，含特殊标记。
+
+训练使用 Adam 优化器和二元交叉熵损失，初始学习率为 `0.001`。验证损失停滞时降低学习率。训练结束后恢复验证损失最低的一轮参数，在测试集上评估一次。
 
 每次训练使用新的输出目录。`predict` 直接读取该目录，返回 `label`、`class_name` 和正类分数 `rumor_score`，无需再次下载模型。
 
@@ -81,7 +89,11 @@ python -m rumor predict --model runs/baseline --text "星球书店将在周六�
 | `metrics.json` | 清洗统计、划分规模、每轮损失与准确率、选中轮次、测试集准确率、精确率、召回率、F1、ROC-AUC 和混淆矩阵 |
 | `report.png` | 文本长度、类别分布、训练曲线、混淆矩阵和 ROC 曲线 |
 
-## 复现实验时的注意事项
+## 如何解读评估结果
+
+**模型能排对顺序，也可能漏掉所有正例。** [单元测试](tests/test_model.py)给两个负例指定 0.1 和 0.2，给两个正例指定 0.3 和 0.4。正例都排在负例前，ROC-AUC 为 1。但按正类分数大于 0.5 的决策规则，四条都判为负例，正类 F1 为 0。这组人工分数用于验证指标计算，实际评估应结合混淆矩阵检查漏判和误判。
+
+### 实验设计与数据质量
 
 | 原实验中的风险 | 整理版的处理 |
 | --- | --- |
@@ -104,4 +116,4 @@ python -m rumor predict --legacy models/lstm_model_weights.pth --encoder models/
 
 ### 来源与发布范围
 
-原课程工程记录的资料包括 [CED 论文](https://arxiv.org/abs/1811.04175)和 [NLP_Bus_Pro 的 fake_news 目录](https://github.com/lqhou/NLP_Bus_Pro/tree/master/fake_news)。这里保留文本分类流程和虚构测试样例。原帖、账号信息、训练权重及课程材料均未收录。
+原课程工程记录的资料包括 [CED 论文](https://arxiv.org/abs/1811.04175) 和 [NLP_Bus_Pro 的 fake_news 目录](https://github.com/lqhou/NLP_Bus_Pro/tree/master/fake_news)。这里保留文本分类流程和虚构测试样例。原帖、账号信息、训练权重及课程材料均未收录。
